@@ -20,11 +20,15 @@ def chat_with_assistant(
         user=current_user,
         message=payload.message,
         context_type=payload.context or current_user.role.value,
+        perspective=payload.perspective or "AUTO",
         venture_id=payload.venture_id,
         history=[h.model_dump() for h in payload.history],
     )
     return AIChatResponse(
         reply=result["reply"],
+        perspective_used=result.get("perspective_used", "AUTO"),
+        grounding_labels=result.get("grounding_labels", []),
+        uncertainty_notes=result.get("uncertainty_notes", []),
         recommended_venture_ids=result.get("recommended_venture_ids", []),
         suggested_actions=result.get("suggested_actions", []),
     )

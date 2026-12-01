@@ -513,12 +513,16 @@ class AIChatMessage(BaseModel):
 class AIChatRequest(BaseModel):
     message: str
     context: Optional[str] = "INVESTOR"  # "INVESTOR" or "FOUNDER"
+    perspective: Optional[str] = "AUTO"  # "AUTO" | "FOUNDER" | "INVESTOR" | "BOTH"
     venture_id: Optional[str] = None
     history: List[AIChatMessage] = Field(default_factory=list)
 
 
 class AIChatResponse(BaseModel):
     reply: str
+    perspective_used: str = "AUTO"
+    grounding_labels: List[str] = Field(default_factory=list)
+    uncertainty_notes: List[str] = Field(default_factory=list)
     recommended_venture_ids: List[str] = Field(default_factory=list)
     suggested_actions: List[str] = Field(default_factory=list)
 

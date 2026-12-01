@@ -43,6 +43,9 @@ export const VentureDetailModal: React.FC<VentureDetailModalProps> = ({
   const arrDetails = venture.arrangement_details || {};
   const findings = venture.due_diligence_findings || {};
   const evidenceChecklist = findings.evidence_checklist as Array<{ label: string; status: string; note: string }> | undefined;
+  const currentUser = Api.getCurrentUser();
+  const isFounderUser = currentUser?.role === 'FOUNDER';
+  const isOwnVenture = Boolean(currentUser && venture.founder_id === currentUser.id);
 
   const customSections: Array<{ num?: string; title: string; content: string; source?: string }> =
     (story.custom_sections as any[]) ||
@@ -518,6 +521,19 @@ export const VentureDetailModal: React.FC<VentureDetailModalProps> = ({
               >
                 <span>💬</span> Open Direct Chat
               </button>
+            ) : isFounderUser ? (
+              <span
+                style={{
+                  padding: '8px 14px',
+                  backgroundColor: '#f5efe5',
+                  border: '1px solid #d6c9b2',
+                  color: '#7a5c2e',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                }}
+              >
+                {isOwnVenture ? 'Your Venture Preview' : 'Switch to an Investor account to message founders'}
+              </span>
             ) : showNoteInput ? (
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                 <input

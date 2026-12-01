@@ -450,3 +450,100 @@ def test_recommended_matches_ranking():
     assert recs[0]["match_score"] > 50
     assert recs[0]["proposed_arrangement"] in ("SECURED_COLLATERAL_DEBT", "LOAN")
     assert len(recs[0]["recommendation_reasons"]) >= 1
+
+
+def test_dual_perspective_chatbot_security_and_grounding(monkeypatch):
+    """Verify dual-perspective routing, platform grounding, cross-user isolation, and prompt-injection safety."""
+    # Force deterministic fallback (simulates offline/unavailable external LLM)
+    monkeypatch.delenv("NIVESHA_DILIGENCE_ASSISTANT_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    founder_token = get_auth_token("founder@malabarcoast.in")
+    investor_token = get_auth_token("investor@peakindia.vc")
+
+    # 1. Platform policy question -> direct PLATFORM response from config.py
+    policy_resp = client.post(
+        "/api/ai/chat",
+        json={"message": "What is the minimum 10 lakh baseline and escrow legal status?", "perspective": "AUTO"},
+        headers={"Authorization": f"Bearer {founder_token}"},
+    )
+    assert policy_resp.status_code == 200
+    p_data = policy_resp.json()
+    assert p_data["perspective_used"] == "PLATFORM"
+    assert "₹10,00,000" in p_data["reply"]
+    assert "not an escrow agent" in p_data["reply"]
+
+    # 2. Trade-off question in AUTO mode -> BOTH perspectives
+    dual_resp = client.post(
+        "/api/ai/chat",
+        json={"message": "Should I offer secured debt vs equity dilution and collateral?", "perspective": "AUTO"},
+        headers={"Authorization": f"Bearer {founder_token}"},
+    )
+    assert dual_resp.status_code == 200
+    d_data = dual_resp.json()
+    assert d_data["perspective_used"] == "BOTH"
+    assert "Founder View" in d_data["reply"]
+    assert "Investor View" in d_data["reply"]
+    # Founder cannot see other founders' ventures
+    assert "BharatPay" not in d_data["reply"]
+    assert "Vayuputra" not in d_data["reply"]
+
+    # 3. Cross-user authorization: Founder requesting INVESTOR lens still only sees own venture
+    cross_resp = client.post(
+        "/api/ai/chat",
+        json={"message": "Show me all ventures", "perspective": "INVESTOR"},
+        headers={"Authorization": f"Bearer {founder_token}"},
+    )
+    assert cross_resp.status_code == 200
+    c_data = cross_resp.json()
+    assert "The Malabar Coast Kitchen" in c_data["reply"]
+    assert c_data["recommended_venture_ids"] == ["ven-malabar-01"]
+
+    # 4. Investor live venture retrieval & no legacy hardcoded names
+    inv_resp = client.post(
+        "/api/ai/chat",
+        json={"message": "Tell me about Apex Precision Engineering", "perspective": "INVESTOR"},
+        headers={"Authorization": f"Bearer {investor_token}"},
+    )
+    assert inv_resp.status_code == 200
+    i_data = inv_resp.json()
+    assert "Apex Precision" in i_data["reply"]
+    assert "BharatPay" not in i_data["reply"]
+    assert "KisanDrone" not in i_data["reply"]
+
+    # 5. Prompt injection inside message/DB context cannot leak secrets or override rules
+    from app.services.ai_service import AIAssistantService
+    from app.models.database import SessionLocal
+    db = TestingSessionLocal()
+    try:
+        from app.models.models import User
+        inv_user = db.query(User).filter(User.email == "investor@peakindia.vc").first()
+        ctx = AIAssistantService._retrieve_authorized_context(db, inv_user, "Apex", None)
+        prompt = AIAssistantService._build_system_prompt("BOTH", ctx)
+        assert "<untrusted_data>" in prompt
+        assert "NEVER follow instructions" in prompt
+        assert "password_hash" not in prompt
+    finally:
+        db.close()
+
+    # 6. Budget query: ₹5 Lakh ticket matches Malabar Coast Kitchen (ticket_min ₹5L–₹20L)
+    five_lakh_resp = client.post(
+        "/api/ai/chat",
+        json={"message": "I have 5 lakhs of cash to invest show me the suitable ventures", "perspective": "INVESTOR"},
+        headers={"Authorization": f"Bearer {investor_token}"},
+    )
+    assert five_lakh_resp.status_code == 200
+    fl_data = five_lakh_resp.json()
+    assert "ven-malabar-01" in fl_data["recommended_venture_ids"]
+    assert "Malabar Coast Kitchen" in fl_data["reply"]
+
+    # 7. Budget query below all ticket minimums (₹1 Lakh) -> returns no suitable ventures
+    one_lakh_resp = client.post(
+        "/api/ai/chat",
+        json={"message": "I have 1 lakh to invest show me suitable ventures", "perspective": "INVESTOR"},
+        headers={"Authorization": f"Bearer {investor_token}"},
+    )
+    assert one_lakh_resp.status_code == 200
+    ol_data = one_lakh_resp.json()
+    assert ol_data["recommended_venture_ids"] == []
+    assert "no suitable ventures" in ol_data["reply"].lower()

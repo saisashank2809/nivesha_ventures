@@ -364,6 +364,9 @@ export interface AIChatMessage {
 
 export interface AIChatResponse {
   reply: string;
+  perspective_used?: string;
+  grounding_labels?: string[];
+  uncertainty_notes?: string[];
   recommended_venture_ids: string[];
   suggested_actions: string[];
 }

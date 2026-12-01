@@ -357,11 +357,12 @@ export class Api {
     message: string,
     context: 'INVESTOR' | 'FOUNDER',
     ventureId?: string,
-    history: AIChatMessage[] = []
+    history: AIChatMessage[] = [],
+    perspective: 'AUTO' | 'FOUNDER' | 'INVESTOR' | 'BOTH' = 'AUTO'
   ): Promise<AIChatResponse> {
     return this.request<AIChatResponse>('/ai/chat', {
       method: 'POST',
-      body: JSON.stringify({ message, context, venture_id: ventureId, history }),
+      body: JSON.stringify({ message, context, perspective, venture_id: ventureId, history }),
     });
   }
 
