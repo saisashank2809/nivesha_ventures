@@ -54,7 +54,7 @@ class AIAssistantService:
         )
         policy_keywords = (
             "minimum", "10 lakh", "10l", "₹10", "fee", "escrow", "legal",
-            "matching", "7-point", "seven-point", "verification", "how does nivesha",
+            "matching", "7-point", "seven-point", "how does nivesha",
             "platform rule", "baseline", "disclaimer", "broker",
         )
         if any(k in msg for k in tradeoff_keywords):
@@ -207,11 +207,16 @@ class AIAssistantService:
                     })
 
         else:
-            # REVIEWER: top-K ventures + match cases (no user credentials)
+            # REVIEWER: prioritize focused venture_id and keyword matches across all ventures
             all_ventures = db.query(Venture).all()
-            if venture_id:
-                all_ventures.sort(key=lambda v: 0 if v.id == venture_id else 1)
-            for v in all_ventures[:4]:
+            scored_reviewer = []
+            for v in all_ventures:
+                haystack = f"{v.company_name} {v.sector} {v.location} {v.stage} {v.proposed_arrangement} {v.tag_line}".lower()
+                score = 100 if (venture_id and v.id == venture_id) else 0
+                score += sum(3 for tok in tokens if tok in haystack)
+                scored_reviewer.append((score, v))
+            scored_reviewer.sort(key=lambda item: item[0], reverse=True)
+            for _, v in scored_reviewer[:6]:
                 authorized_ventures.append(cls._serialize_venture_for_ai(v, include_private=True))
             v_ids = [v["id"] for v in authorized_ventures]
             if v_ids:
@@ -221,13 +226,19 @@ class AIAssistantService:
                         "outcome": mc.outcome.value if hasattr(mc.outcome, "value") else str(mc.outcome),
                         "venture_version": mc.venture_version,
                         "mandate_version": mc.mandate_version,
+                        "compatibility_reasons": mc.compatibility_reasons or [],
+                        "mandatory_mismatches": mc.mandatory_mismatches or [],
                         "trade_offs": mc.trade_offs or [],
                         "missing_information": mc.missing_information or [],
                     })
 
+        if venture_id:
+            authorized_ventures.sort(key=lambda v: 0 if v["id"] == venture_id else 1)
+
         return {
             "user_role": role_val,
             "user_name": cls._sanitize_text(user.full_name, 80),
+            "focused_venture_id": venture_id,
             "authorized_ventures": authorized_ventures,
             "authorized_venture_ids": [v["id"] for v in authorized_ventures],
             "founder_profile": founder_profile_ctx,
@@ -238,6 +249,7 @@ class AIAssistantService:
 
     @classmethod
     def _serialize_venture_for_ai(cls, v: Venture, include_private: bool = False) -> Dict[str, Any]:
+        story = v.venture_story or {}
         item = {
             "id": v.id,
             "company_name": cls._sanitize_text(v.company_name, 100),
@@ -249,10 +261,17 @@ class AIAssistantService:
             "ticket_min_inr": v.ticket_min,
             "ticket_max_inr": v.ticket_max,
             "proposed_arrangement": v.proposed_arrangement,
+            "arrangement_details": v.arrangement_details or {},
             "verification_status": v.verification_status.value if hasattr(v.verification_status, "value") else str(v.verification_status),
             "operating_track_record_declared": v.operating_track_record or {},
+            "growth_plan_declared": v.growth_plan or {},
             "due_diligence_findings": v.due_diligence_findings or {},
             "missing_information": v.missing_information or [],
+            "story_highlights": {
+                k: cls._sanitize_text(story.get(k), 260)
+                for k in ("opportunity", "use_of_capital", "investment_proposal", "risks_and_dependencies", "evidence_and_next_steps")
+                if story.get(k)
+            },
             "version": v.version,
         }
         if include_private:
@@ -842,7 +861,7 @@ AUTHORITATIVE PLATFORM CONFIG:
 RESPONSE STYLE & CONCISENESS:
 - Write in a crisp, polite, executive tone—simple and easy to scan (2–4 short sentences or up to 3 brief bullets).
 - Do NOT use markdown headings (###), raw enum brackets like [PARTIALLY_VERIFIED] or [UNDER_REVIEW], or internal database IDs in the reply text. Use clean plain-English labels (e.g., "Partially Verified", "Verified via GST", "Under Review").
-- Answer the user's immediate question directly; do NOT dump full diligence briefs or extra background until the user asks.
+- Answer the user's exact immediate question directly in the very first sentence (for example, if asked how growth potential is verified, explain what is Founder-Declared vs. Verified via underlying evidence); do NOT reply with unrelated ticket summaries or match outcomes unless asked.
 - Populate "suggested_actions" with 3 natural, concise follow-up questions (under 50 characters each) an investor, founder, or user would ask next.
 
 OUTPUT FORMAT (single valid JSON object):
@@ -855,6 +874,51 @@ OUTPUT FORMAT (single valid JSON object):
   "suggested_actions": ["3 to 4 realistic follow-up questions the user may ask next"]
 }}"""
 
+    @staticmethod
+    def _resolve_target_venture(
+        msg_lower: str,
+        ventures: List[Dict[str, Any]],
+        focused_venture_id: Optional[str],
+    ) -> Optional[Dict[str, Any]]:
+        """Resolves which specific venture (if any) the user's question refers to."""
+        if not ventures:
+            return None
+
+        # Explicit mention in the user's question takes priority over ambient focus
+        stop_words = {"ventures", "venture", "company", "limited", "private", "india", "capital", "solutions"}
+        for v in ventures:
+            name_tokens = [
+                tok for tok in re.findall(r"[a-z0-9]{4,}", (v.get("company_name") or "").lower())
+                if tok not in stop_words
+            ]
+            if name_tokens and any(tok in msg_lower for tok in name_tokens):
+                return v
+
+        if focused_venture_id:
+            focused = next((v for v in ventures if v.get("id") == focused_venture_id), None)
+            if focused:
+                return focused
+
+        if len(ventures) == 1:
+            return ventures[0]
+
+        return None
+
+    @staticmethod
+    def _format_dict_bullets(data: Dict[str, Any], limit: int = 4) -> List[str]:
+        lines: List[str] = []
+        for idx, (k, val) in enumerate(data.items()):
+            if idx >= limit:
+                break
+            label = str(k).replace("_", " ").title()
+            if isinstance(val, dict):
+                status = val.get("status", "RECORDED")
+                finding = val.get("finding") or val.get("description") or val.get("summary") or ""
+                lines.append(f"• **{label}** (`{status}`): {finding}")
+            else:
+                lines.append(f"• **{label}:** {val}")
+        return lines
+
     @classmethod
     def _fallback_response(
         cls,
@@ -862,36 +926,74 @@ OUTPUT FORMAT (single valid JSON object):
         perspective_used: str,
         authorized_ctx: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """Platform-grounded deterministic fallback using only authorized live DB records."""
+        """Platform-grounded deterministic fallback that directly answers the user's question."""
         msg_lower = (message or "").lower().strip()
         ventures = authorized_ctx.get("authorized_ventures", [])
         match_cases = authorized_ctx.get("match_cases", [])
         mandate = authorized_ctx.get("investor_mandate")
         founder_profile = authorized_ctx.get("founder_profile")
-        investor_profile = authorized_ctx.get("investor_profile")
+        focused_venture_id = authorized_ctx.get("focused_venture_id")
 
         grounding_labels: List[str] = ["Platform Config"]
         uncertainty_notes: List[str] = []
         recommended_ids: List[str] = []
         suggested_actions: List[str] = []
 
-        if perspective_used == "PLATFORM" or any(w in msg_lower for w in ["10 lakh", "minimum", "fee", "escrow", "legal", "matching", "7-point"]):
-            reply = (
-                f"**{platform_config.PLATFORM_NAME} Rules:**\n"
-                f"• Minimum total venture raise: {platform_config.MIN_OPPORTUNITY_DISPLAY} (individual tickets can be lower, e.g. ₹5L).\n"
-                f"• Legal status: {platform_config.LEGAL_STATUS_NOTE}\n"
-                f"• Fee status: {platform_config.COMMERCIAL_FEE_STATUS}."
-            )
-            suggested_actions = [
-                "How does 7-point matching work?",
-                "Can I invest ₹5 Lakhs in a deal?",
-                "What documents are verified?",
-            ]
+        target_v = cls._resolve_target_venture(msg_lower, ventures, focused_venture_id)
+
+        is_matching_rule_q = any(w in msg_lower for w in ["7-point", "seven-point", "how does matching", "matching work"])
+        is_platform_rule_q = any(w in msg_lower for w in ["10 lakh", "10l", "₹10", "minimum", "fee", "escrow", "legal", "baseline", "disclaimer", "broker"])
+        is_growth_q = any(w in msg_lower for w in ["growth", "potential", "projection", "projected", "expand", "expansion", "scale", "occupancy", "opportunity", "upside"])
+        is_verification_q = any(w in msg_lower for w in ["verif", "diligence", "checked", "gst", "document", "evidence", "audit", "proof"])
+        is_risk_q = any(w in msg_lower for w in ["risk", "continuity", "backup", "wrong", "missing", "gap", "concern", "downside"])
+        is_match_outcome_q = any(w in msg_lower for w in ["unsuitable", "suitable", "match", "fit", "score", "mandate"]) and not is_matching_rule_q
+        is_terms_q = any(w in msg_lower for w in ["term", "structure", "arrangement", "yield", "interest", "collateral", "equity", "buyout", "debt", "tenure", "valuation", "use of capital", "use of funds"])
+
+        if perspective_used == "PLATFORM" or is_matching_rule_q or is_platform_rule_q:
+            if is_matching_rule_q and not is_platform_rule_q:
+                reply = (
+                    "**Nivesha 7-Point Matching Rules:**\n"
+                    "• Evaluates **Funding Arrangement**, **Sector**, **Geography**, **Business Stage**, **Ticket Range Overlap**, **Time Horizon**, and **Involvement & Follow-up**.\n"
+                    "• Mandatory arrangement, sector, or ticket mismatches produce `UNSUITABLE`; unresolved gaps trigger `NEEDS_MORE_INFORMATION`; aligned deals return `POTENTIALLY_SUITABLE` with any preference trade-offs.\n"
+                    f"• Minimum total venture raise is {platform_config.MIN_OPPORTUNITY_DISPLAY}, while individual investor tickets can be lower."
+                )
+                suggested_actions = [
+                    "Which deals fit my mandate?",
+                    "How is growth potential verified?",
+                    "What is the ₹10L platform baseline?",
+                ]
+            else:
+                reply = (
+                    f"**{platform_config.PLATFORM_NAME} Rules:**\n"
+                    f"• Minimum total venture raise: {platform_config.MIN_OPPORTUNITY_DISPLAY} (individual tickets can be lower, e.g. ₹5L).\n"
+                    f"• Legal status: {platform_config.LEGAL_STATUS_NOTE}\n"
+                    f"• Fee status: {platform_config.COMMERCIAL_FEE_STATUS}."
+                )
+                suggested_actions = [
+                    "How does 7-point matching work?",
+                    "Can I invest ₹5 Lakhs in a deal?",
+                    "How is growth potential verified?",
+                ]
 
         elif perspective_used == "BOTH":
             lines = ["**Quick Dual-View:**"]
-            lines.append("• **Founder View:** Collateralized debt lowers yield cost (12–14% p.a.) without dilution; equity trades ownership for flexible cash flow.")
-            lines.append("• **Investor View:** Capital-preservation mandates favor verified collateral & regular payouts; growth mandates accept 3–5+ yr lock-ins.")
+            if target_v:
+                grounding_labels.append("Authorized DB (Permitted Ventures)")
+                recommended_ids = [target_v["id"]]
+                arr = target_v.get("proposed_arrangement") or "Proposed structure"
+                t_min_l = (target_v.get("ticket_min_inr") or 0) / 100000.0
+                t_max_l = (target_v.get("ticket_max_inr") or target_v.get("capital_target_inr") or 0) / 100000.0
+                risks = (target_v.get("story_highlights") or {}).get("risks_and_dependencies")
+                lines.append(
+                    f"• **Founder View ({target_v['company_name']}):** Raising via `{arr}` (ticket ₹{t_min_l:.0f}L–₹{t_max_l:.0f}L); collateralized debt lowers yield cost without dilution, whereas equity shares upside and governance."
+                )
+                lines.append(
+                    f"• **Investor View ({target_v['company_name']}):** Status is `{target_v['verification_status']}`"
+                    + (f"; key risks/dependencies: {risks}" if risks else "; verify collateral, continuity, and unresolved gaps before committing.")
+                )
+            else:
+                lines.append("• **Founder View:** Collateralized debt lowers yield cost (12–14% p.a.) without dilution; equity trades ownership for flexible cash flow.")
+                lines.append("• **Investor View:** Capital-preservation mandates favor verified collateral & regular payouts; growth mandates accept 3–5+ yr lock-ins.")
             if mandate:
                 grounding_labels.append("Authorized DB (Investor Mandate)")
             if founder_profile:
@@ -907,7 +1009,6 @@ OUTPUT FORMAT (single valid JSON object):
         elif ventures:
             grounding_labels.append("Authorized DB (Permitted Ventures)")
             budget_inr = cls._extract_budget_inr(message)
-            display_ventures = ventures
 
             if budget_inr is not None:
                 budget_matches = [
@@ -932,47 +1033,235 @@ OUTPUT FORMAT (single valid JSON object):
                             "How does 7-point matching work?",
                         ],
                     }
-                display_ventures = budget_matches
+                recommended_ids = [v["id"] for v in budget_matches[:3]]
+                lines = [f"**{len(budget_matches)}** venture(s) accept a **₹{budget_inr / 100000.0:.1f} Lakh** ticket:"]
+                for v in budget_matches[:3]:
+                    t_min_l = (v.get("ticket_min_inr") or 0) / 100000.0
+                    t_max_l = (v.get("ticket_max_inr") or v.get("capital_target_inr") or 0) / 100000.0
+                    lines.append(
+                        f"• **{v['company_name']}** ({v['sector']}) — Ticket: ₹{t_min_l:.0f}L–₹{t_max_l:.0f}L | Status: `{v['verification_status']}`"
+                    )
+                reply = "\n".join(lines)
+                suggested_actions = [
+                    f"What are the risks & diligence checks for {budget_matches[0]['company_name']}?",
+                    "Compare Founder & Investor views on this deal",
+                    "How do I connect with the founder?",
+                ]
 
-            top_v = display_ventures[0]
-            recommended_ids = [v["id"] for v in display_ventures[:3]]
-            v_mc = next((mc for mc in match_cases if mc["venture_id"] == top_v["id"]), None)
+            elif is_growth_q:
+                if target_v:
+                    recommended_ids = [target_v["id"]]
+                    growth_plan = target_v.get("growth_plan_declared") or {}
+                    opportunity = (target_v.get("story_highlights") or {}).get("opportunity")
+                    findings = target_v.get("due_diligence_findings") or {}
+                    track = target_v.get("operating_track_record_declared") or {}
+                    missing = target_v.get("missing_information") or []
 
-            header = (
-                f"**{len(display_ventures)}** venture(s) accept a **₹{budget_inr / 100000.0:.1f} Lakh** ticket:"
-                if budget_inr is not None
-                else f"Relevant authorized venture(s) ({len(display_ventures)}):"
-            )
-            lines = [header]
-            for v in display_ventures[:3]:
-                t_min_l = (v.get("ticket_min_inr") or 0) / 100000.0
-                t_max_l = (v.get("ticket_max_inr") or v.get("capital_target_inr") or 0) / 100000.0
-                lines.append(
-                    f"• **{v['company_name']}** ({v['sector']}) — Ticket: ₹{t_min_l:.0f}L–₹{t_max_l:.0f}L | Status: `{v['verification_status']}`"
-                )
-                if v.get("missing_information"):
-                    uncertainty_notes.append(f"{v['company_name']}: Has unresolved diligence items (ask to inspect).")
+                    lines = [f"**How Growth Potential is Verified — {target_v['company_name']}:**"]
+                    if growth_plan or opportunity:
+                        grounding_labels.append("Founder-Declared Projections")
+                        proj_items = [f"{k.replace('_', ' ').title()}: {val}" for k, val in list(growth_plan.items())[:3]]
+                        if opportunity and not proj_items:
+                            proj_items.append(opportunity)
+                        lines.append(
+                            f"• **Growth Claims (Founder-Declared / Projected, not guaranteed):** {'; '.join(proj_items)}."
+                        )
+                    else:
+                        lines.append("• **Growth Claims:** No quantified growth projections have been recorded yet for this venture.")
 
-            if v_mc:
-                grounding_labels.append("Authoritative MatchCase")
-                lines.append(f"• Top Match Outcome: `{v_mc['outcome']}`")
+                    verified_items = [
+                        f"{k.replace('_', ' ').title()} (`{v.get('status', 'RECORDED')}`)"
+                        for k, v in findings.items()
+                        if isinstance(v, dict)
+                    ]
+                    if verified_items or track:
+                        grounding_labels.append("Verified / Checked Evidence")
+                        evidence_parts = []
+                        if verified_items:
+                            evidence_parts.append(f"Checked records: {', '.join(verified_items[:3])}")
+                        if track:
+                            first_track = [f"{k.replace('_', ' ').title()}: {val}" for k, val in list(track.items())[:2]]
+                            evidence_parts.append(f"Operating baseline (Founder-Declared): {'; '.join(first_track)}")
+                        lines.append(f"• **How It Is Substantiated:** {' | '.join(evidence_parts)}.")
 
-            reply = "\n".join(lines)
-            suggested_actions = [
-                f"What are the risks & diligence checks for {top_v['company_name']}?",
-                "Compare Founder & Investor views on this deal",
-                "How do I connect with the founder?",
-            ]
+                    if missing:
+                        lines.append(f"• **Open Verification Gap(s):** {'; '.join(missing[:2])}.")
+                        uncertainty_notes.append(f"{target_v['company_name']}: Open verification gap(s) remain.")
+                    else:
+                        lines.append(f"• **Current Venture Verification Status:** `{target_v['verification_status']}`.")
+
+                    reply = "\n".join(lines)
+                    suggested_actions = [
+                        f"What documents are verified for {target_v['company_name']}?",
+                        f"What are the main risks for {target_v['company_name']}?",
+                        f"Explain deal terms for {target_v['company_name']}",
+                    ]
+                else:
+                    reply = (
+                        "**How Nivesha Verifies Growth Potential:**\n"
+                        "• **Projections stay Founder-Declared:** Future revenue targets and expansion plans are never marked as guaranteed returns.\n"
+                        "• **Underlying evidence is checked across 6 categories:** Operational Reality, Track Record (GST, bank statements, audited P&L), Market Viability, Offered Security, Business Continuity, and Investor Compatibility.\n"
+                        "• **Unresolved gaps are surfaced explicitly:** Missing expansion permits or contracts keep cases in `NEEDS_MORE_INFORMATION` until verified."
+                    )
+                    suggested_actions = [
+                        "Which deals have verified financials?",
+                        "How does 7-point matching work?",
+                        "Show all available ventures",
+                    ]
+
+            elif is_verification_q:
+                if target_v:
+                    recommended_ids = [target_v["id"]]
+                    findings = target_v.get("due_diligence_findings") or {}
+                    missing = target_v.get("missing_information") or []
+                    lines = [f"**Due Diligence & Verification — {target_v['company_name']} (`{target_v['verification_status']}`):**"]
+                    if findings:
+                        grounding_labels.append("Verified / Checked Evidence")
+                        lines.extend(cls._format_dict_bullets(findings, limit=5))
+                    else:
+                        lines.append("• No due diligence category findings have been recorded yet.")
+                    if missing:
+                        lines.append(f"• **Pending / Missing:** {'; '.join(missing[:3])}")
+                        uncertainty_notes.append(f"{target_v['company_name']}: Has unresolved diligence items.")
+                    reply = "\n".join(lines)
+                    suggested_actions = [
+                        f"How is growth potential verified for {target_v['company_name']}?",
+                        f"What are the risks for {target_v['company_name']}?",
+                        f"Explain deal terms for {target_v['company_name']}",
+                    ]
+                else:
+                    verified_deals = [v for v in ventures if v.get("verification_status") == "VERIFIED"]
+                    recommended_ids = [v["id"] for v in (verified_deals or ventures)[:3]]
+                    lines = [f"**Verification Overview across {len(ventures)} Authorized Venture(s):**"]
+                    for v in (verified_deals or ventures)[:4]:
+                        findings = v.get("due_diligence_findings") or {}
+                        checked = [k.replace("_", " ").title() for k, val in findings.items() if isinstance(val, dict) and val.get("status") in ("VERIFIED", "SUPPORTED")]
+                        lines.append(
+                            f"• **{v['company_name']}** — Status: `{v['verification_status']}`"
+                            + (f" | Checked: {', '.join(checked[:3])}" if checked else "")
+                        )
+                    reply = "\n".join(lines)
+                    suggested_actions = [
+                        "How is growth potential verified?",
+                        "Which deals fit my mandate?",
+                        "How does 7-point matching work?",
+                    ]
+
+            elif is_risk_q and target_v:
+                recommended_ids = [target_v["id"]]
+                missing = target_v.get("missing_information") or []
+                risks = (target_v.get("story_highlights") or {}).get("risks_and_dependencies")
+                continuity = target_v.get("continuity_plan") or {}
+                v_mc = next((mc for mc in match_cases if mc["venture_id"] == target_v["id"]), None)
+                lines = [f"**Risks & Open Gaps — {target_v['company_name']}:**"]
+                if risks:
+                    lines.append(f"• **Key Risks & Dependencies:** {risks}")
+                if continuity:
+                    c_items = [f"{k.replace('_', ' ').title()}: {val}" for k, val in list(continuity.items())[:2]]
+                    lines.append(f"• **Continuity Plan:** {'; '.join(c_items)}")
+                if missing:
+                    lines.append(f"• **Missing Information:** {'; '.join(missing[:3])}")
+                    uncertainty_notes.append(f"{target_v['company_name']}: Has unresolved diligence items.")
+                if v_mc and (v_mc.get("trade_offs") or v_mc.get("mandatory_mismatches")):
+                    grounding_labels.append("Authoritative MatchCase")
+                    issues = v_mc.get("mandatory_mismatches") or v_mc.get("trade_offs") or []
+                    lines.append(f"• **Match Concerns (`{v_mc['outcome']}`):** {'; '.join(issues[:2])}")
+                if len(lines) == 1:
+                    lines.append("• No specific risks or missing items are currently recorded.")
+                reply = "\n".join(lines)
+                suggested_actions = [
+                    f"What is verified for {target_v['company_name']}?",
+                    f"Explain deal terms for {target_v['company_name']}",
+                    "Compare Founder & Investor views on this deal",
+                ]
+
+            elif is_match_outcome_q:
+                target_id = target_v["id"] if target_v else None
+                relevant_mcs = [mc for mc in match_cases if not target_id or mc["venture_id"] == target_id]
+                if relevant_mcs:
+                    grounding_labels.append("Authoritative MatchCase")
+                    v_map = {v["id"]: v for v in ventures}
+                    lines = ["**Mandate Compatibility & Match Breakdown:**"]
+                    for mc in relevant_mcs[:3]:
+                        v_obj = v_map.get(mc["venture_id"], {})
+                        v_name = v_obj.get("company_name", mc["venture_id"])
+                        recommended_ids.append(mc["venture_id"])
+                        reasons = mc.get("mandatory_mismatches") or mc.get("trade_offs") or mc.get("compatibility_reasons") or []
+                        detail = f" — {'; '.join(reasons[:2])}" if reasons else ""
+                        lines.append(f"• **{v_name}**: `{mc['outcome']}`{detail}")
+                    reply = "\n".join(lines)
+                else:
+                    reply = (
+                        "No MatchCase evaluation is currently recorded for this selection. "
+                        "Run matching from your mandate or Review Desk to evaluate all 7 compatibility dimensions."
+                    )
+                suggested_actions = [
+                    "How does 7-point matching work?",
+                    "Show all available ventures",
+                    "What are the risks & diligence checks?",
+                ]
+
+            elif is_terms_q and target_v:
+                recommended_ids = [target_v["id"]]
+                arr_details = target_v.get("arrangement_details") or {}
+                use_cap = (target_v.get("story_highlights") or {}).get("use_of_capital")
+                proposal = (target_v.get("story_highlights") or {}).get("investment_proposal")
+                t_min_l = (target_v.get("ticket_min_inr") or 0) / 100000.0
+                t_max_l = (target_v.get("ticket_max_inr") or target_v.get("capital_target_inr") or 0) / 100000.0
+                cap_l = (target_v.get("capital_target_inr") or 0) / 100000.0
+                lines = [
+                    f"**Deal Terms — {target_v['company_name']}:**",
+                    f"• **Arrangement:** `{target_v.get('proposed_arrangement')}` | **Total Target:** ₹{cap_l:.0f}L | **Ticket:** ₹{t_min_l:.0f}L–₹{t_max_l:.0f}L",
+                ]
+                if proposal:
+                    lines.append(f"• **Proposal:** {proposal}")
+                if use_cap:
+                    lines.append(f"• **Use of Capital:** {use_cap}")
+                if arr_details:
+                    lines.extend(cls._format_dict_bullets(arr_details, limit=3))
+                reply = "\n".join(lines)
+                suggested_actions = [
+                    f"How is growth potential verified for {target_v['company_name']}?",
+                    f"What are the risks for {target_v['company_name']}?",
+                    "Compare Founder & Investor views on this deal",
+                ]
+
+            else:
+                display_ventures = [target_v] if (target_v and len(ventures) > 1 and any(tok in msg_lower for tok in re.findall(r"[a-z0-9]{4,}", target_v["company_name"].lower()))) else ventures
+                top_v = display_ventures[0]
+                recommended_ids = [v["id"] for v in display_ventures[:3]]
+                v_mc = next((mc for mc in match_cases if mc["venture_id"] == top_v["id"]), None)
+
+                lines = [f"Relevant authorized venture(s) ({len(display_ventures)}):"]
+                for v in display_ventures[:3]:
+                    t_min_l = (v.get("ticket_min_inr") or 0) / 100000.0
+                    t_max_l = (v.get("ticket_max_inr") or v.get("capital_target_inr") or 0) / 100000.0
+                    lines.append(
+                        f"• **{v['company_name']}** ({v['sector']}) — Ticket: ₹{t_min_l:.0f}L–₹{t_max_l:.0f}L | Status: `{v['verification_status']}`"
+                    )
+                    if v.get("missing_information"):
+                        uncertainty_notes.append(f"{v['company_name']}: Has unresolved diligence items (ask to inspect).")
+
+                if v_mc:
+                    grounding_labels.append("Authoritative MatchCase")
+                    lines.append(f"• Top Match Outcome: `{v_mc['outcome']}`")
+
+                reply = "\n".join(lines)
+                suggested_actions = [
+                    f"What are the risks & diligence checks for {top_v['company_name']}?",
+                    "How is growth potential verified?",
+                    "Compare Founder & Investor views on this deal",
+                ]
         else:
             reply = (
-                f"No active venture or mandate record is attached to your account yet. "
-                f"Complete onboarding so I can answer from your live profile."
+                "No active venture or mandate record is attached to your account yet. "
+                "Complete onboarding so I can answer from your live profile."
             )
             uncertainty_notes.append("No authorized venture or mandate record found for this account.")
             suggested_actions = [
                 "What is the ₹10L platform baseline?",
                 "How does 7-point matching work?",
-                "Compare Debt vs Equity",
+                "How is growth potential verified?",
             ]
 
         return {
@@ -980,6 +1269,6 @@ OUTPUT FORMAT (single valid JSON object):
             "perspective_used": perspective_used,
             "grounding_labels": list(dict.fromkeys(grounding_labels)),
             "uncertainty_notes": uncertainty_notes,
-            "recommended_venture_ids": recommended_ids,
+            "recommended_venture_ids": list(dict.fromkeys(recommended_ids)),
             "suggested_actions": suggested_actions,
         }

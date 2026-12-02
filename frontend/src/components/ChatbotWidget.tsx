@@ -6,6 +6,7 @@ type ChatPerspective = 'AUTO' | 'FOUNDER' | 'INVESTOR' | 'BOTH';
 
 interface ChatbotWidgetProps {
   currentUser: User | null;
+  selectedVentureId?: string | null;
   onSelectVenture?: (ventureId: string) => void;
 }
 
@@ -57,7 +58,7 @@ const renderFormattedMessage = (text: string) => {
   });
 };
 
-export const ChatbotWidget: React.FC<ChatbotWidgetProps> = ({ currentUser, onSelectVenture }) => {
+export const ChatbotWidget: React.FC<ChatbotWidgetProps> = ({ currentUser, selectedVentureId, onSelectVenture }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [perspective, setPerspective] = useState<ChatPerspective>('AUTO');
   const [messages, setMessages] = useState<AIChatMessage[]>([
@@ -94,8 +95,19 @@ export const ChatbotWidget: React.FC<ChatbotWidgetProps> = ({ currentUser, onSel
     setUncertaintyNote(null);
 
     try {
-      const context = currentUser?.role === 'FOUNDER' ? 'FOUNDER' : 'INVESTOR';
-      const res = await Api.sendAIChat(textToSend, context, undefined, messages, perspective);
+      const context =
+        currentUser?.role === 'FOUNDER'
+          ? 'FOUNDER'
+          : currentUser?.role === 'REVIEWER'
+            ? 'REVIEWER'
+            : 'INVESTOR';
+      const res = await Api.sendAIChat(
+        textToSend,
+        context,
+        selectedVentureId || undefined,
+        messages,
+        perspective
+      );
 
       setMessages((prev) => [...prev, { role: 'assistant', content: res.reply }]);
       if (res.suggested_actions && res.suggested_actions.length > 0) {

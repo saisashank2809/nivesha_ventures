@@ -355,7 +355,7 @@ export class Api {
   // AI Assistant Chatbot
   public static async sendAIChat(
     message: string,
-    context: 'INVESTOR' | 'FOUNDER',
+    context: 'INVESTOR' | 'FOUNDER' | 'REVIEWER',
     ventureId?: string,
     history: AIChatMessage[] = [],
     perspective: 'AUTO' | 'FOUNDER' | 'INVESTOR' | 'BOTH' = 'AUTO'

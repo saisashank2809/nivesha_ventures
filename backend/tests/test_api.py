@@ -547,3 +547,20 @@ def test_dual_perspective_chatbot_security_and_grounding(monkeypatch):
     ol_data = one_lakh_resp.json()
     assert ol_data["recommended_venture_ids"] == []
     assert "no suitable ventures" in ol_data["reply"].lower()
+
+    # 8. Growth verification question directly answers how growth potential is verified (not generic ticket dump)
+    growth_resp = client.post(
+        "/api/ai/chat",
+        json={
+            "message": "How is growth potential verified?",
+            "perspective": "AUTO",
+            "venture_id": "ven-health-05",
+        },
+        headers={"Authorization": f"Bearer {investor_token}"},
+    )
+    assert growth_resp.status_code == 200
+    g_data = growth_resp.json()
+    assert "growth potential" in g_data["reply"].lower()
+    assert "varma multispeciality care" in g_data["reply"].lower()
+    assert "founder-declared" in g_data["reply"].lower()
+    assert "top match outcome" not in g_data["reply"].lower()

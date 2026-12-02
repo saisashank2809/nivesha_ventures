@@ -409,6 +409,7 @@ export function App() {
       {/* Floating AI Assistant Chatbot Widget */}
       <ChatbotWidget
         currentUser={currentUser}
+        selectedVentureId={activeTab === 'VENTURE_PDP' ? selectedVentureId : null}
         onSelectVenture={(id) => handleSelectVenture(id)}
       />
     </div>
