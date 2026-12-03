@@ -233,7 +233,7 @@ class Connection(Base):
 
     investor_consent = Column(Boolean, nullable=False, default=False)
     founder_consent = Column(Boolean, nullable=False, default=False)
-    reviewer_approved = Column(Boolean, nullable=False, default=True)
+    reviewer_approved = Column(Boolean, nullable=False, default=False)
 
     request_note = Column(Text, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))

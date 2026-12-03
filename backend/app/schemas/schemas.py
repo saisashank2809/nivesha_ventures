@@ -116,6 +116,7 @@ class VentureDetailResponse(VentureCardResponse):
     video_url: Optional[str] = None
     diligence_brief: Dict[str, Any] = Field(default_factory=dict)
     custom_answers: Dict[str, Any] = Field(default_factory=dict)
+    calculated_metrics: Dict[str, Any] = Field(default_factory=dict)
     version: int = 1
 
 
@@ -144,6 +145,7 @@ class VentureCreateRequest(BaseModel):
     due_diligence_findings: Optional[Dict[str, Any]] = None
     missing_information: Optional[List[str]] = None
     venture_story: Optional[Dict[str, Any]] = None
+    verification_status: Optional[VerificationStatus] = None
 
 
 class VentureUpdateRequest(BaseModel):
@@ -171,6 +173,7 @@ class VentureUpdateRequest(BaseModel):
     due_diligence_findings: Optional[Dict[str, Any]] = None
     missing_information: Optional[List[str]] = None
     venture_story: Optional[Dict[str, Any]] = None
+    verification_status: Optional[VerificationStatus] = None
 
 
 class AddImageRequest(BaseModel):
@@ -324,6 +327,7 @@ class ConnectionResponse(BaseModel):
     requested_by: UserRole
     investor_consent: bool
     founder_consent: bool
+    reviewer_approved: bool = False
     request_note: Optional[str] = None
     created_at: datetime
     connected_at: Optional[datetime] = None
@@ -336,6 +340,10 @@ class ConnectionRequestPayload(BaseModel):
 
 class ConnectionConsentPayload(BaseModel):
     consent: bool
+
+
+class ConnectionReviewPayload(BaseModel):
+    approved: bool
 
 
 class MessageResponse(BaseModel):

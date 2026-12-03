@@ -27,6 +27,16 @@ def format_message(m: Message) -> MessageResponse:
     )
 
 
+def _has_active_three_party_consent(conn: Connection) -> bool:
+    """Messaging and post-consent disclosure require active CONNECTED status plus all three approvals."""
+    return bool(
+        conn.status == ConnectionStatus.CONNECTED
+        and conn.investor_consent
+        and conn.founder_consent
+        and conn.reviewer_approved
+    )
+
+
 @router.get("", response_model=List[MessageResponse])
 def get_messages(
     connection_id: str,
@@ -37,19 +47,27 @@ def get_messages(
     if not conn:
         raise HTTPException(status_code=404, detail="Connection not found.")
 
-    is_founder = conn.venture and conn.venture.founder_id == current_user.id
+    is_founder = bool(conn.venture and conn.venture.founder_id == current_user.id)
     is_investor = conn.investor_id == current_user.id
+    is_reviewer = current_user.role == UserRole.REVIEWER
 
-    if not (is_founder or is_investor or current_user.role == UserRole.REVIEWER):
+    if not (is_founder or is_investor or is_reviewer):
         raise HTTPException(status_code=403, detail="You are not authorized to view messages in this conversation.")
 
-    # Mark unread messages as read
-    db.query(Message).filter(
-        Message.connection_id == connection_id,
-        Message.recipient_id == current_user.id,
-        Message.is_read == False,
-    ).update({"is_read": True})
-    db.commit()
+    if not is_reviewer and not _has_active_three_party_consent(conn):
+        raise HTTPException(
+            status_code=403,
+            detail="Conversation access requires mutual consent and reviewer approval.",
+        )
+
+    # Mark unread messages as read only for active consented participants (not reviewers)
+    if is_founder or is_investor:
+        db.query(Message).filter(
+            Message.connection_id == connection_id,
+            Message.recipient_id == current_user.id,
+            Message.is_read == False,
+        ).update({"is_read": True})
+        db.commit()
 
     messages = (
         db.query(Message)
@@ -71,18 +89,21 @@ def send_message(
     if not conn:
         raise HTTPException(status_code=404, detail="Connection not found.")
 
-    if conn.status != ConnectionStatus.CONNECTED:
-        conn.status = ConnectionStatus.CONNECTED
-        conn.founder_consent = True
-        conn.investor_consent = True
-        db.commit()
-        db.refresh(conn)
-
-    is_founder = conn.venture and conn.venture.founder_id == current_user.id
+    is_founder = bool(conn.venture and conn.venture.founder_id == current_user.id)
     is_investor = conn.investor_id == current_user.id
 
     if not (is_founder or is_investor):
-        raise HTTPException(status_code=403, detail="Only connected parties can exchange messages.")
+        raise HTTPException(status_code=403, detail="Only participating founders and investors can exchange messages.")
+
+    if not _has_active_three_party_consent(conn):
+        raise HTTPException(
+            status_code=403,
+            detail="Direct messaging unlocks only after mutual founder/investor consent and reviewer approval.",
+        )
+
+    cleaned_content = (payload.content or "").strip()
+    if not cleaned_content:
+        raise HTTPException(status_code=422, detail="Message content cannot be empty.")
 
     recipient_id = conn.investor_id if is_founder else conn.venture.founder_id
 
@@ -90,7 +111,7 @@ def send_message(
         connection_id=connection_id,
         sender_id=current_user.id,
         recipient_id=recipient_id,
-        content=payload.content.strip(),
+        content=cleaned_content,
         is_read=False,
     )
     db.add(msg)

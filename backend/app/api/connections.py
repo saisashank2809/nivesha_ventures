@@ -4,11 +4,42 @@ from datetime import datetime, timezone
 from typing import List
 
 from app.models.database import get_db
-from app.models.models import Connection, ConnectionStatus, Venture, User, UserRole, Message
-from app.schemas.schemas import ConnectionResponse, ConnectionRequestPayload, ConnectionConsentPayload, MessageResponse
+from app.models.models import Connection, ConnectionStatus, VerificationStatus, Venture, User, UserRole, Message
+from app.schemas.schemas import (
+    ConnectionResponse,
+    ConnectionRequestPayload,
+    ConnectionConsentPayload,
+    ConnectionReviewPayload,
+    MessageResponse,
+)
 from app.api.auth import get_current_user
 
 router = APIRouter(prefix="/connections", tags=["connections"])
+
+
+def _finalize_connection_if_ready(conn: Connection, db: Session) -> None:
+    """Activate CONNECTED state and welcome message once all three approvals hold."""
+    if (
+        conn.status != ConnectionStatus.DECLINED
+        and conn.investor_consent
+        and conn.founder_consent
+        and conn.reviewer_approved
+        and conn.status != ConnectionStatus.CONNECTED
+    ):
+        conn.status = ConnectionStatus.CONNECTED
+        conn.connected_at = datetime.now(timezone.utc)
+        existing_msg = db.query(Message).filter(Message.connection_id == conn.id).first()
+        if not existing_msg and conn.venture:
+            welcome_msg = Message(
+                connection_id=conn.id,
+                sender_id=conn.venture.founder_id,
+                recipient_id=conn.investor_id,
+                content=(
+                    f"Hello! Thank you for connecting with {conn.venture.company_name}. "
+                    "We look forward to discussing our round and sharing any additional diligence materials you may need."
+                ),
+            )
+            db.add(welcome_msg)
 
 
 def format_connection(conn: Connection) -> ConnectionResponse:
@@ -27,6 +58,7 @@ def format_connection(conn: Connection) -> ConnectionResponse:
         requested_by=conn.requested_by,
         investor_consent=conn.investor_consent,
         founder_consent=conn.founder_consent,
+        reviewer_approved=bool(conn.reviewer_approved),
         request_note=conn.request_note,
         created_at=conn.created_at,
         connected_at=conn.connected_at,
@@ -78,7 +110,15 @@ def get_unread_messages(
 ):
     unread = (
         db.query(Message)
-        .filter(Message.recipient_id == current_user.id, Message.is_read == False)
+        .join(Connection, Message.connection_id == Connection.id)
+        .filter(
+            Message.recipient_id == current_user.id,
+            Message.is_read == False,
+            Connection.status == ConnectionStatus.CONNECTED,
+            Connection.investor_consent == True,
+            Connection.founder_consent == True,
+            Connection.reviewer_approved == True,
+        )
         .order_by(Message.timestamp.desc())
         .all()
     )
@@ -98,63 +138,38 @@ def request_connection(
     if not venture:
         raise HTTPException(status_code=404, detail="Venture not found.")
 
-    # Check if connection already exists
+    if venture.verification_status == VerificationStatus.DRAFT:
+        raise HTTPException(status_code=400, detail="Draft ventures cannot receive connection requests.")
+
+    # Check if connection already exists without mutating revoked/declined or pending states
     existing = (
         db.query(Connection)
         .filter(Connection.venture_id == venture.id, Connection.investor_id == current_user.id)
         .first()
     )
     if existing:
-        # Upgrade to connected so parties can direct message immediately
-        if existing.status != ConnectionStatus.CONNECTED:
-            existing.status = ConnectionStatus.CONNECTED
-            existing.founder_consent = True
-            existing.investor_consent = True
-            existing.connected_at = datetime.now(timezone.utc)
-            db.commit()
-            db.refresh(existing)
-
-        # If note provided, send it as direct message
-        if payload.note and payload.note.strip():
-            msg = Message(
-                connection_id=existing.id,
-                sender_id=current_user.id,
-                recipient_id=venture.founder_id,
-                content=payload.note.strip(),
-                is_read=False,
+        if existing.status == ConnectionStatus.DECLINED:
+            raise HTTPException(
+                status_code=409,
+                detail="This connection was previously declined or withdrawn and cannot be reopened.",
             )
-            db.add(msg)
-            db.commit()
-
         return format_connection(existing)
 
-    # Create new instantly connected direct DM channel
+    # Create pending connection requiring founder consent and reviewer approval before chat unlocks
     conn = Connection(
         venture_id=venture.id,
         investor_id=current_user.id,
-        status=ConnectionStatus.CONNECTED,
+        status=ConnectionStatus.REQUESTED,
         requested_by=UserRole.INVESTOR,
         investor_consent=True,
-        founder_consent=True,
-        reviewer_approved=True,
-        request_note=payload.note,
-        connected_at=datetime.now(timezone.utc),
+        founder_consent=False,
+        reviewer_approved=False,
+        request_note=payload.note.strip() if payload.note else None,
+        connected_at=None,
     )
     db.add(conn)
     db.commit()
     db.refresh(conn)
-
-    # Post introductory message if note provided, or default welcome greeting
-    msg_content = payload.note.strip() if (payload.note and payload.note.strip()) else f"Hello {venture.company_name}! I have reviewed your venture dossier on Nivesha and would like to connect directly."
-    first_msg = Message(
-        connection_id=conn.id,
-        sender_id=current_user.id,
-        recipient_id=venture.founder_id,
-        content=msg_content,
-        is_read=False,
-    )
-    db.add(first_msg)
-    db.commit()
 
     return format_connection(conn)
 
@@ -166,15 +181,25 @@ def submit_consent(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    """Record or withdraw participating founder/investor consent independently of reviewer review."""
     conn = db.query(Connection).filter(Connection.id == id).first()
     if not conn:
         raise HTTPException(status_code=404, detail="Connection record not found.")
 
-    is_founder = conn.venture and conn.venture.founder_id == current_user.id
+    is_founder = bool(conn.venture and conn.venture.founder_id == current_user.id)
     is_investor = conn.investor_id == current_user.id
 
-    if not (is_founder or is_investor or current_user.role == UserRole.REVIEWER):
-        raise HTTPException(status_code=403, detail="You do not have permission to consent for this connection.")
+    if not (is_founder or is_investor):
+        raise HTTPException(
+            status_code=403,
+            detail="Only participating founders or investors can update participant consent.",
+        )
+
+    if conn.status == ConnectionStatus.DECLINED and payload.consent:
+        raise HTTPException(
+            status_code=409,
+            detail="Declined or withdrawn connections cannot be re-activated.",
+        )
 
     if is_founder:
         conn.founder_consent = payload.consent
@@ -183,18 +208,48 @@ def submit_consent(
 
     if not payload.consent:
         conn.status = ConnectionStatus.DECLINED
-    elif conn.founder_consent and conn.investor_consent:
-        conn.status = ConnectionStatus.CONNECTED
-        conn.connected_at = datetime.now(timezone.utc)
+        conn.connected_at = None
+    else:
+        _finalize_connection_if_ready(conn, db)
 
-        # Seed introductory welcome message in chat
-        welcome_msg = Message(
-            connection_id=conn.id,
-            sender_id=conn.venture.founder_id,
-            recipient_id=conn.investor_id,
-            content=f"Hello! Thank you for connecting with {conn.venture.company_name}. We look forward to discussing our round and sharing any additional diligence materials you may need.",
+    db.commit()
+    db.refresh(conn)
+
+    return format_connection(conn)
+
+
+@router.post("/{id}/review", response_model=ConnectionResponse)
+def review_connection(
+    id: str,
+    payload: ConnectionReviewPayload,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Dedicated reviewer approval/rejection gate kept independent of participant consent."""
+    if current_user.role != UserRole.REVIEWER:
+        raise HTTPException(
+            status_code=403,
+            detail="Only authorized platform reviewers can review connection requests.",
         )
-        db.add(welcome_msg)
+
+    conn = db.query(Connection).filter(Connection.id == id).first()
+    if not conn:
+        raise HTTPException(status_code=404, detail="Connection record not found.")
+
+    if not payload.approved:
+        conn.reviewer_approved = False
+        conn.status = ConnectionStatus.DECLINED
+        conn.connected_at = None
+    else:
+        if conn.status == ConnectionStatus.DECLINED:
+            raise HTTPException(
+                status_code=409,
+                detail="Declined or withdrawn connections cannot be approved.",
+            )
+        if conn.venture and conn.venture.verification_status == VerificationStatus.DRAFT:
+            raise HTTPException(status_code=400, detail="Cannot approve a connection for a draft venture.")
+        conn.reviewer_approved = True
+        _finalize_connection_if_ready(conn, db)
 
     db.commit()
     db.refresh(conn)
