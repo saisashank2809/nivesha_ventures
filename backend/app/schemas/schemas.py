@@ -50,7 +50,123 @@ class SwitchUserRequest(BaseModel):
     user_id: Optional[str] = None
 
 
-# --- Venture Schemas ---
+# --- Venture Schemas (Canonical Track 2 Structured Contracts) ---
+
+class MoneyINRSchema(BaseModel):
+    status: str = "NOT_AVAILABLE"  # PROVIDED | NOT_APPLICABLE | NOT_AVAILABLE | PENDING_EVIDENCE
+    value: Optional[float] = None
+    na_reason: Optional[str] = None
+    confidentiality: str = "AUTHORIZED_INVESTOR"
+
+
+class ExecutionHistoryItemSchema(BaseModel):
+    project_or_business: str = ""
+    role: str = ""
+    period: str = ""
+    outcome_summary: str = ""
+    similarity_to_current_venture: str = ""
+
+
+class ManagementTeamMemberSchema(BaseModel):
+    name: str = ""
+    role: str = ""
+    responsibilities: str = ""
+    full_time: bool = True
+
+
+class SuccessionPlanSchema(BaseModel):
+    backup_archetype: Optional[str] = None
+    interim_operator: Optional[str] = None
+    continuity_protocol: Optional[str] = None
+    transition_horizon_months: Optional[int] = None
+
+
+class FounderGovernanceSchema(BaseModel):
+    industry_experience_years: Optional[int] = None
+    execution_history: Dict[str, Any] = Field(default_factory=dict)  # items[] + no_prior_history_na_reason
+    personal_capital_invested_inr: Optional[MoneyINRSchema] = None
+    founder_ownership_pct: Optional[float] = Field(default=None, ge=0, le=100)
+    management_team: Dict[str, Any] = Field(default_factory=dict)  # is_solo_operator + members[]
+    succession_plan: Optional[SuccessionPlanSchema] = None
+
+
+class AnnualFinancialPeriodSchema(BaseModel):
+    period: str = ""
+    period_type: str = "FULL_FY"
+    period_end: str = ""
+    data_classification: str = "HISTORICAL"
+    revenue_inr: Optional[MoneyINRSchema] = None
+    direct_costs_inr: Optional[MoneyINRSchema] = None
+    fixed_opex_inr: Optional[MoneyINRSchema] = None
+    variable_opex_inr: Optional[MoneyINRSchema] = None
+    ebitda_inr: Optional[MoneyINRSchema] = None
+    interest_expense_inr: Optional[MoneyINRSchema] = None
+    had_historical_borrowings: Optional[bool] = None
+    net_profit_inr: Optional[MoneyINRSchema] = None
+    operating_cash_flow_inr: Optional[MoneyINRSchema] = None
+    depreciation_amortization_inr: Optional[MoneyINRSchema] = None
+    tax_expense_inr: Optional[MoneyINRSchema] = None
+    capex_inr: Optional[MoneyINRSchema] = None
+
+
+class CurrentPositionSchema(BaseModel):
+    as_of_date: Optional[str] = None
+    cash_and_equivalents_inr: Optional[MoneyINRSchema] = None
+    current_assets_inr: Optional[MoneyINRSchema] = None
+    current_liabilities_inr: Optional[MoneyINRSchema] = None
+    total_assets_inr: Optional[MoneyINRSchema] = None
+    total_liabilities_inr: Optional[MoneyINRSchema] = None
+    shareholders_equity_inr: Optional[MoneyINRSchema] = None
+    total_debt_inr: Optional[MoneyINRSchema] = None
+    accounts_receivable_inr: Optional[MoneyINRSchema] = None
+    accounts_payable_inr: Optional[MoneyINRSchema] = None
+    working_capital_requirement_inr: Optional[MoneyINRSchema] = None
+    contingent_liabilities: Dict[str, Any] = Field(default_factory=dict)
+    scheduled_debt_repayments: Dict[str, Any] = Field(default_factory=dict)
+
+
+class MarketModelSchema(BaseModel):
+    revenue_breakdown: List[Dict[str, Any]] = Field(default_factory=list)
+    customer_concentration: Dict[str, Any] = Field(default_factory=dict)
+    estimated_market_demand: Dict[str, Any] = Field(default_factory=dict)
+    major_competitors: List[Dict[str, Any]] = Field(default_factory=list)
+    competitive_advantages: List[str] = Field(default_factory=list)
+    research_sources_and_date: Dict[str, Any] = Field(default_factory=dict)
+
+
+class FollowOnObligationSchema(BaseModel):
+    has_obligations: Optional[bool] = None
+    amount_inr: Optional[MoneyINRSchema] = None
+    obligation_date: Optional[str] = None
+    note: Optional[str] = None
+
+
+class RegulatoryApprovalSchema(BaseModel):
+    permit_name: str = ""
+    authority: str = ""
+    status: str = "PENDING"
+    expected_date: Optional[str] = None
+
+
+class RiskRegisterItemSchema(BaseModel):
+    category: str = ""
+    description: str = ""
+    mitigation: str = ""
+    severity: str = "MEDIUM"
+    likelihood: str = "MEDIUM"
+    financial_impact_inr: Optional[float] = None
+    assessment_basis: Optional[str] = None
+
+
+class GovernanceRiskExitSchema(BaseModel):
+    risk_register: List[RiskRegisterItemSchema] = Field(default_factory=list)
+    legal_disputes: Dict[str, Any] = Field(default_factory=dict)
+    pending_regulatory_approvals: List[RegulatoryApprovalSchema] = Field(default_factory=list)
+    investor_reporting_frequency: Optional[str] = None
+    info_access_rights: Dict[str, Any] = Field(default_factory=dict)
+    dispute_resolution_mechanism: Optional[str] = None
+    proposed_exit_mechanism: Optional[str] = None
+    exit_conditions_and_dependencies: Optional[str] = None
 
 class TractionMetric(BaseModel):
     label: str

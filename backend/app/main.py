@@ -1,12 +1,15 @@
-from fastapi import FastAPI
+import os
+import sys
+from typing import List
+from fastapi import FastAPI, Depends, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 
 from app.models.database import Base, engine, SessionLocal
-from app.models.models import User
+from app.models.models import User, UserRole
 from app.seed.seed_data import seed_database
 
-from app.api.auth import router as auth_router
+from app.api.auth import router as auth_router, get_current_user, get_jwt_secret
 from app.api.ventures import router as ventures_router
 from app.api.investors import router as investors_router
 from app.api.connections import router as connections_router
@@ -18,14 +21,61 @@ from app.api.appointments import router as appointments_router
 from app.api.platform_config import router as config_router
 
 
+def get_environment() -> str:
+    return os.environ.get("ENVIRONMENT", "development").strip().lower()
+
+
+def is_production_env() -> bool:
+    return get_environment() == "production"
+
+
+def should_auto_seed_demo() -> bool:
+    """Only allow automatic demo user/venture seeding outside production when explicitly enabled."""
+    if is_production_env():
+        return False
+    return os.environ.get("ALLOW_DEMO_SEED", "true").strip().lower() == "true"
+
+
+def is_dev_reset_allowed() -> bool:
+    """Disallow destructive database reset in production or when explicitly disabled."""
+    if is_production_env():
+        return False
+    return os.environ.get("ALLOW_DEV_RESET", "true").strip().lower() == "true"
+
+
+def get_allowed_cors_origins() -> List[str]:
+    """Return strict CORS origins list, never pairing wildcard '*' with credentials."""
+    raw = os.environ.get("CORS_ORIGINS", "").strip()
+    if raw:
+        return [origin.strip() for origin in raw.split(",") if origin.strip() and origin.strip() != "*"]
+    if is_production_env():
+        return []
+    return [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
+        "http://localhost:3000",
+    ]
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if "pytest" in sys.modules:
+        yield
+        return
+
+    if is_production_env():
+        if not os.environ.get("DATABASE_URL", "").strip():
+            raise RuntimeError("DATABASE_URL must be configured when ENVIRONMENT=production.")
+        get_jwt_secret()
+
     # Ensure database tables exist
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
         user_count = db.query(User).count()
-        if user_count == 0:
+        if user_count == 0 and should_auto_seed_demo():
             seed_database(db)
     finally:
         db.close()
@@ -41,10 +91,10 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=get_allowed_cors_origins(),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # Register routers with /api prefix
@@ -61,7 +111,18 @@ app.include_router(config_router, prefix="/api")
 
 
 @app.post("/api/dev/reset")
-def reset_database():
+def reset_database(current_user: User = Depends(get_current_user)):
+    """Restricted development-only database reset, requiring REVIEWER authorization."""
+    if not is_dev_reset_allowed():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Development database reset is disabled in this environment.",
+        )
+    if current_user.role != UserRole.REVIEWER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only authorized platform reviewers can trigger a development database reset.",
+        )
     db = SessionLocal()
     try:
         seed_database(db)
