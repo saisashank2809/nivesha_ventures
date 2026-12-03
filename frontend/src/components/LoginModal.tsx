@@ -1,7 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { User, UserRole } from '../shared/types';
 import { Api } from '../shared/api';
 import { DEMO_ACCOUNTS } from '../shared/demoAccounts';
+
+const DEMO_MODE_ENABLED =
+  import.meta.env.VITE_ENABLE_DEMO_MODE === 'true' ||
+  (import.meta.env.DEV && import.meta.env.VITE_ENABLE_DEMO_MODE !== 'false');
 
 interface LoginModalProps {
   isOpen: boolean;
@@ -19,13 +23,21 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   onLoginSuccess,
 }) => {
   const [isRegister, setIsRegister] = useState(initialIsRegister);
-  const [role, setRole] = useState<UserRole>(initialRole);
+  const [role, setRole] = useState<UserRole>(initialRole === 'REVIEWER' ? 'INVESTOR' : initialRole);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [firmOrCompany, setFirmOrCompany] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setIsRegister(initialIsRegister);
+      setRole(initialRole === 'REVIEWER' ? 'INVESTOR' : initialRole);
+      setError(null);
+    }
+  }, [isOpen, initialRole, initialIsRegister]);
 
   if (!isOpen) return null;
 
@@ -189,8 +201,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             </div>
           )}
 
-          {/* Quick 1-Click Demo Accounts Switcher on top of Sign In */}
-          {!isRegister && (
+          {/* Quick 1-Click Demo Accounts Switcher (disabled in production unless VITE_ENABLE_DEMO_MODE=true) */}
+          {DEMO_MODE_ENABLED && !isRegister && (
             <div
               style={{
                 marginBottom: '20px',

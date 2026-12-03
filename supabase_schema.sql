@@ -172,7 +172,7 @@ CREATE TABLE IF NOT EXISTS connections (
     requested_by userrole NOT NULL DEFAULT 'INVESTOR',
     investor_consent BOOLEAN NOT NULL DEFAULT FALSE,
     founder_consent BOOLEAN NOT NULL DEFAULT FALSE,
-    reviewer_approved BOOLEAN NOT NULL DEFAULT TRUE,
+    reviewer_approved BOOLEAN NOT NULL DEFAULT FALSE,
     request_note TEXT,
     created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     connected_at TIMESTAMP WITHOUT TIME ZONE

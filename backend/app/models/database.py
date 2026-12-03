@@ -1,4 +1,5 @@
 import os
+import sys
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 try:
@@ -20,12 +21,15 @@ except ImportError:
 DB_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(DB_DIR, "..", "..", "nivesha.db")
 
+_env_mode = os.environ.get("ENVIRONMENT", "development").strip().lower()
 raw_db_url = os.environ.get("DATABASE_URL")
 if raw_db_url:
     # Ensure standard postgresql prefix for SQLAlchemy
     if raw_db_url.startswith("postgres://"):
         raw_db_url = raw_db_url.replace("postgres://", "postgresql://", 1)
     DATABASE_URL = raw_db_url
+elif _env_mode == "production" and "pytest" not in sys.modules:
+    raise RuntimeError("DATABASE_URL is required when ENVIRONMENT=production; silent SQLite fallback is disabled.")
 else:
     DATABASE_URL = f"sqlite:///{os.path.abspath(DB_PATH)}"
 
